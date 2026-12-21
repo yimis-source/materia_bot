@@ -1,0 +1,9 @@
+{
+  "horaMin": "18:00",
+  "horaMax": "23:00",
+  "menosDias": true,
+  "diasSeguidos": true,
+  "preferir": "tarde",
+  "intervaloMinutos": 3,
+  "autoInscribir": true
+}

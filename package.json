@@ -1,0 +1,14 @@
+{
+  "name": "matrias-alarm",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file=.env bot.mjs",
+    "once": "node --env-file=.env bot.mjs --once",
+    "dry": "node --env-file=.env bot.mjs --once --dry-run",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "playwright": "^1.66.1"
+  }
+}

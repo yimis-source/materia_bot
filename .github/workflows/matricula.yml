@@ -1,0 +1,29 @@
+name: matricula
+on:
+  schedule:
+    - cron: '*/30 * * * *'   # every 30 min (GitHub may start it a few minutes late)
+  workflow_dispatch:          # "Run workflow" button for a manual check
+concurrency: matricula        # never two runs at once (they'd kick each other's SINU session)
+jobs:
+  revisar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TZ: America/Bogota
+      SINU_USER: ${{ secrets.SINU_USER }}
+      SINU_PASS: ${{ secrets.SINU_PASS }}
+      TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      # state.json = messages already sent + groups already seen, carried between runs
+      - uses: actions/cache/restore@v4
+        with: { path: state.json, key: estado-${{ github.run_id }}, restore-keys: estado- }
+      - run: xvfb-run -a node bot.mjs --once
+      - uses: actions/cache/save@v4
+        if: always()
+        with: { path: state.json, key: estado-${{ github.run_id }} }

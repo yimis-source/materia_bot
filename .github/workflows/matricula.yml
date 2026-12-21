@@ -22,8 +22,13 @@ jobs:
       - run: npx playwright install --with-deps chromium
       # state.json = messages already sent + groups already seen, carried between runs
       - uses: actions/cache/restore@v4
-        with: { path: state.json, key: estado-${{ github.run_id }}, restore-keys: estado- }
+        with:
+          path: state.json
+          key: estado-${{ github.run_id }}
+          restore-keys: estado-
       - run: xvfb-run -a node bot.mjs --once
       - uses: actions/cache/save@v4
         if: always()
-        with: { path: state.json, key: estado-${{ github.run_id }} }
+        with:
+          path: state.json
+          key: estado-${{ github.run_id }}

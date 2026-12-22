@@ -35,7 +35,7 @@ const esOferta = r => r.url().includes('/matf32/srcofematricula/fetch');
 const esMaterias = r => r.url().includes('/matf32/srctemmatricula/fetch');
 
 async function abrirMatricula(page) {
-  await page.goto(SINU);
+  await page.goto(SINU, { timeout: 90_000 }); // SINU is often slow from GitHub's servers
   await page.getByRole('textbox', { name: 'Usuario' }).fill(SINU_USER);
   await page.getByRole('textbox', { name: 'Clave' }).fill(SINU_PASS);
   await page.getByRole('textbox', { name: 'Clave' }).press('Enter');
@@ -176,6 +176,7 @@ try {
     try { await ciclo(browser); fallos = 0; } catch (e) {
       log('Error:', e.message);
       if (++fallos === 3) avisar(`El bot falla seguido: ${e.message}`); // e.g. password changed, site down, IP blocked
+      process.exitCode = 1; // so a failed check shows red in GitHub Actions
     }
     guardar();
     if (args.has('--once')) break;

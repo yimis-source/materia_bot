@@ -41,6 +41,24 @@ test('an enrolled subject can be dropped for consecutive days', () => {
   assert.equal(resumen(resolver(m, { ...cfg, maxCreditos: 6 })), 'A:A1 C:C1'); // Mon+Tue, B dropped
 });
 
+// Real state on 2026-12-30: ISI41 moved by hand to Saturday morning, ISI40 to Friday night.
+const dic30 = [
+  M('ISI40', 8, 'CMO02', [['CMO01', 'Lunes 18:30 - 21:30', 0], ['CMO02', 'Viernes 18:30 - 21:30', 2]]),
+  M('ISI38', 8, 'PIP03', [['PIP03', 'Martes 18:30 - 21:30', 28], ['PIP02', 'Lunes 18:30 - 21:30', 40]]),
+  M('ISI42', 8, 'GST01', [['GST01', 'Jueves 18:30 - 21:30', 4]]),
+  M('ISI41', 8, 'POW03', [['POW04', 'Viernes 18:30 - 21:30', 16], ['POW03', 'Sábado 07:00 - 10:00', 41], ['POW02', 'Jueves 18:30 - 21:30', 19]]),
+];
+
+test('a day group I hold is kept, never dropped for losing credits', () => {
+  assert.equal(resumen(resolver(dic30, cfg)), 'ISI38:PIP03 ISI40:CMO02 ISI41:POW03 ISI42:GST01');
+  assert.equal(resumen(resolver(dic30, { ...cfg, ignorarCupo: true })), 'ISI38:PIP03 ISI40:CMO01 ISI41:POW04 ISI42:GST01');
+});
+
+test('once CMO01 frees, it moves everything to the night', () => {
+  const m = structuredClone(dic30); m[0].grupos[0].cupo = 1;
+  assert.equal(resumen(resolver(m, cfg)), 'ISI38:PIP03 ISI40:CMO01 ISI41:POW04 ISI42:GST01');
+});
+
 test('fewer and consecutive days win over spread ones', () => {
   const m = [
     M('A', 1, null, [['A1', 'Lunes 18:30 - 20:00', 5], ['A2', 'Martes 18:30 - 20:00', 5]]),

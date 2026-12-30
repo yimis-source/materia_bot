@@ -20,10 +20,11 @@ function puntaje(elegidos, materias, cfg) {
   const cambios = elegidos.filter(e => materias.find(m => m.cod === e.cod).inscrito !== e.grupo).length;
   return [
     -elegidos.reduce((t, e) => t + e.creditos, 0), // 1. most credits
-    cfg.menosDias ? dias.length : 0,                // 2. fewest days
-    cfg.diasSeguidos ? huecos : 0,                  // 3. days in a row
-    cambios,                                        // 4. don't move groups for nothing
-    cfg.preferir === 'temprano' ? inicio : -inicio, // 5. earlier / later
+    elegidos.filter(e => e.fuera).length,           // 2. inside my hours (only a group I already hold can be outside)
+    cfg.menosDias ? dias.length : 0,                // 3. fewest days
+    cfg.diasSeguidos ? huecos : 0,                  // 4. days in a row
+    cambios,                                        // 5. don't move groups for nothing
+    cfg.preferir === 'temprano' ? inicio : -inicio, // 6. earlier / later
   ];
 }
 const mejor = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i]; return false; };
@@ -32,7 +33,8 @@ const mejor = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) 
  * materias: [{cod, nombre, nivel, creditos, inscrito: 'GRUPO'|null, grupos: [{grupo, hora, cupo}]}]
  * ignorarCupo: true -> the ideal schedule (what to wait for); false -> best you can get now.
  * Enrolled subjects are not mandatory: they can be swapped out for a better schedule.
- * The group you already hold counts as having a seat.
+ * The group you already hold counts as having a seat and is kept as an option even outside
+ * horaMin/horaMax, so the bot never tells you to drop credits just for being a day group.
  */
 export function resolver(materias, { nivelMax, maxCreditos, ignorarCupo = false, ...cfg }) {
   const hMin = min(cfg.horaMin ?? '00:00'), hMax = min(cfg.horaMax ?? '23:59');
@@ -40,9 +42,12 @@ export function resolver(materias, { nivelMax, maxCreditos, ignorarCupo = false,
     .filter(m => m.nivel <= nivelMax)
     .map(m => [
       ...m.grupos
-        .map(g => ({ cod: m.cod, grupo: g.grupo, creditos: m.creditos, cupo: g.cupo, sesiones: parseHora(g.hora) }))
-        .filter(g => g.sesiones.length && g.sesiones.every(s => s.ini >= hMin && s.fin <= hMax)
-          && (ignorarCupo || g.cupo > 0 || g.grupo === m.inscrito)),
+        .map(g => {
+          const sesiones = parseHora(g.hora);
+          const fuera = !sesiones.length || sesiones.some(s => s.ini < hMin || s.fin > hMax);
+          return { cod: m.cod, grupo: g.grupo, creditos: m.creditos, cupo: g.cupo, sesiones, fuera };
+        })
+        .filter(g => g.grupo === m.inscrito || (!g.fuera && (ignorarCupo || g.cupo > 0))),
       null, // null = don't take this subject
     ]);
 

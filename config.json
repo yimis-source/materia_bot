@@ -3,7 +3,7 @@
   "horaMax": "23:00",
   "menosDias": true,
   "diasSeguidos": true,
-  "preferir": "tarde",
+  "preferir": "temprano",
   "intervaloMinutos": 3,
   "autoInscribir": true
 }

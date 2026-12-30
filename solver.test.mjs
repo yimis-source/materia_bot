@@ -12,7 +12,7 @@ const materias = [
   M('ISI41', 8, 'POW04', [['POW04', 'Viernes 18:30 - 21:30', 26], ['POW03', 'Sábado 07:00 - 10:00', 49], ['POW02', 'Jueves 18:30 - 21:30', 19]]),
   M('ISI47', 9, null, [['ARE01', 'Lunes 18:30 - 21:30', 41]]), // higher level: must be ignored
 ];
-const cfg = { nivelMax: 8, maxCreditos: 15, horaMin: '18:00', horaMax: '23:00', menosDias: true, diasSeguidos: true, preferir: 'tarde' };
+const cfg = { nivelMax: 8, maxCreditos: 15, horaMin: '18:00', horaMax: '23:00', menosDias: true, diasSeguidos: true, preferir: 'temprano' };
 
 test('parseHora handles nbsp, accents and several sessions', () => {
   assert.deepEqual(parseHora('Miércoles&nbsp;07:00&nbsp;-&nbsp;10:00<br/>Sábado 18:30 - 21:30'),

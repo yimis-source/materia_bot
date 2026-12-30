@@ -118,14 +118,23 @@ async function inscribir(page, cod, grupo) {
     .last().getAttribute('aria-posinset');
   const radio = page.locator(`tr[aria-posinset="${pos}"] img[src*="radio_"]`).last();
   if (!(await radio.count())) { await cerrarMateria(page, cod); return false; } // no radio = clash or no seat
+  // Clicking the group you already hold asks "Retiro de Grupo" = WITHDRAW it. Never do that.
+  if ((await radio.getAttribute('src')).includes('radio_check')) { await cerrarMateria(page, cod); return true; }
   await radio.click();
-  // Accept any confirmation ("¿Está seguro...?", "RETO", etc.)
+  // SINU dialogs are SmartGWT windows (no button role). Confirm with OK, except a withdraw prompt.
   for (let i = 0; i < 3; i++) {
-    const btn = page.getByRole('button', { name: /^(Sí|Si|Aceptar|OK|Yes)$/i }).or(page.getByText(/^(Sí|Aceptar)$/)).first();
-    if (!(await btn.isVisible({ timeout: 2000 }).catch(() => false))) break;
-    await btn.click(); await page.waitForTimeout(800);
+    await page.waitForTimeout(1500);
+    if (await page.getByText('Retiro de Grupo', { exact: true }).isVisible().catch(() => false)) {
+      await page.getByText('Cancelar', { exact: true }).last().click();
+      log('⚠️ El SINU pidió retirar un grupo: cancelado');
+      await page.waitForTimeout(1000);
+      break;
+    }
+    const ok = page.getByText(/^(OK|Sí|Si|Aceptar)$/).last();
+    if (!(await ok.isVisible().catch(() => false))) break;
+    if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-${i}.png` }); // debug: what was confirmed
+    await ok.click();
   }
-  await page.waitForTimeout(1500);
   await cerrarMateria(page, cod);
   const ok = (await abrirMateria(page, cod)).find(g => g.num_grupo === grupo)?.ind_mat_temporal === true;
   await cerrarMateria(page, cod);

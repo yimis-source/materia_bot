@@ -110,8 +110,33 @@ async function leerOferta(page, base) {
   return materias;
 }
 
+// One SINU session: login, open Matrícula individual, run fn, always log out.
+async function conSesion(browser, fn) {
+  const page = await browser.newPage({ viewport: { width: 1900, height: 1400 } });
+  try {
+    return await fn(page, await abrirMatricula(page));
+  } catch (e) {
+    if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-error.png` }).catch(() => {});
+    throw e;
+  } finally {
+    await page.getByText('Salir', { exact: true }).click({ timeout: 3000 }).catch(() => {}); // free the session
+    await page.waitForTimeout(1000);
+    await page.close();
+  }
+}
+
+// Move a subject to a group. After a change SINU reloads and reorders the grid, so each move
+// gets a fresh session, and the result is read from yet another one.
+async function mover(browser, cod, grupo) {
+  const clic = await conSesion(browser, page => inscribir(page, cod, grupo));
+  if (clic === 'ya') return true;
+  if (!clic) return false;
+  return conSesion(browser, (page, base) => base.materias.find(t => t.cod_materia === cod)?.num_grupo === grupo);
+}
+
 // Click the "Inscribir" radio of one group. The radio lives in SmartGWT's frozen column,
 // a separate table whose rows share aria-posinset with the data rows.
+// Returns 'ya' (already mine), false (no radio / withdraw prompt), or true (clicked).
 async function inscribir(page, cod, grupo) {
   await abrirMateria(page, cod);
   const pos = await page.locator('tr[aria-posinset]', { has: page.getByText(grupo, { exact: true }) })
@@ -119,7 +144,7 @@ async function inscribir(page, cod, grupo) {
   const radio = page.locator(`tr[aria-posinset="${pos}"] img[src*="radio_"]`).last();
   if (!(await radio.count())) { await cerrarMateria(page, cod); return false; } // no radio = clash or no seat
   // Clicking the group you already hold asks "Retiro de Grupo" = WITHDRAW it. Never do that.
-  if ((await radio.getAttribute('src')).includes('radio_check')) { await cerrarMateria(page, cod); return true; }
+  if ((await radio.getAttribute('src')).includes('radio_check')) return 'ya';
   await radio.click();
   // SINU dialogs are SmartGWT windows (no button role). Confirm with OK, except a withdraw prompt.
   for (let i = 0; i < 3; i++) {
@@ -128,17 +153,15 @@ async function inscribir(page, cod, grupo) {
       await page.getByText('Cancelar', { exact: true }).last().click();
       log('⚠️ El SINU pidió retirar un grupo: cancelado');
       await page.waitForTimeout(1000);
-      break;
+      return false;
     }
     const ok = page.getByText(/^(OK|Sí|Si|Aceptar)$/).last();
     if (!(await ok.isVisible().catch(() => false))) break;
     if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}-${i}.png` }); // debug: what was confirmed
     await ok.click();
   }
-  await cerrarMateria(page, cod);
-  const ok = (await abrirMateria(page, cod)).find(g => g.num_grupo === grupo)?.ind_mat_temporal === true;
-  await cerrarMateria(page, cod);
-  return ok;
+  await page.waitForTimeout(2000); // let SINU save before logging out
+  return true;
 }
 
 const fmt = (materias, plan) => plan.map(e => {
@@ -178,7 +201,7 @@ async function ciclo(browser) {
       for (let pass = 0; pass < 2 && cambios.length && !DRY; pass++) {
         const fallidos = [];
         for (const e of cambios) {
-          const ok = await inscribir(page, e.cod, e.grupo);
+          const ok = await mover(browser, e.cod, e.grupo).catch(err => (log('Error al mover:', err.message), false));
           log(ok ? `✅ Inscrito ${e.cod} ${e.grupo}` : `⚠️ No se pudo inscribir ${e.cod} ${e.grupo}`);
           if (ok) avisar(`Inscrito ${e.cod} ${e.grupo}`); else fallidos.push(e);
         }
@@ -211,12 +234,9 @@ const browser = await chromium.launch({ headless: false });
 try {
   if (args.has('--inscribir')) { // manual move, e.g. --inscribir ISI41 POW01
     const [cod, grupo] = argv.slice(argv.indexOf('--inscribir') + 1);
-    const page = await browser.newPage({ viewport: { width: 1900, height: 1400 } });
-    await abrirMatricula(page);
-    const ok = await inscribir(page, cod, grupo);
+    const ok = await mover(browser, cod, grupo);
     log(ok ? `✅ Inscrito ${cod} ${grupo}` : `⚠️ No se pudo inscribir ${cod} ${grupo}`);
     await telegram(ok ? `Inscrito ${cod} ${grupo} (manual)` : `No se pudo inscribir ${cod} ${grupo} (manual)`);
-    await page.getByText('Salir', { exact: true }).click({ timeout: 3000 }).catch(() => {});
     process.exitCode = ok ? 0 : 1;
   } else {
     avisar(`Bot de matrícula activo${DRY ? ' (solo avisos, sin inscribir)' : ''}.`);

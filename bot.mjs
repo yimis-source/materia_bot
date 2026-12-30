@@ -1,12 +1,12 @@
 // SINU (USC) bot: reads the offer, picks the best schedule, enrolls, and watches for seats.
-// Usage: npm start | npm run once | npm run dry   (flags: --once --dry-run)
+// Usage: npm start | npm run once | npm run dry   (flags: --once --dry-run, --inscribir COD GRUPO)
 import { chromium } from 'playwright';
 import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { resolver } from './solver.mjs';
 
 const SINU = 'https://sinu.usc.edu.co:8443/sinugwt/';
-const args = new Set(process.argv.slice(2));
+const argv = process.argv.slice(2), args = new Set(argv);
 const cfg = JSON.parse(readFileSync(new URL('./config.json', import.meta.url)));
 const DRY = args.has('--dry-run') || !cfg.autoInscribir;
 const { SINU_USER, SINU_PASS, TELEGRAM_TOKEN, TELEGRAM_CHAT_ID } = process.env;
@@ -17,20 +17,37 @@ const log = (...a) => console.log(new Date().toLocaleTimeString(), ...a);
 const ESTADO = process.env.STATE_FILE ?? 'state.json';
 const estado = existsSync(ESTADO) ? JSON.parse(readFileSync(ESTADO)) : {};
 const enviados = new Set(estado.enviados); // each message is sent once, so polling doesn't spam
+const tg = (metodo, body) => fetch(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/${metodo}`, {
+  method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+}).then(r => r.json()).catch(e => ({ ok: false, description: e.message }));
+async function telegram(text) {
+  execFile('notify-send', ['-u', 'critical', 'Matrícula USC', text], () => {}); // fails silently on servers
+  if (!TELEGRAM_TOKEN || !TELEGRAM_CHAT_ID) return;
+  const r = await tg('sendMessage', { chat_id: TELEGRAM_CHAT_ID, text: `🎓 ${text}` });
+  if (!r.ok) log('Telegram error', r.description);
+}
 function avisar(msg) {
   log('🔔', msg);
   if (enviados.has(msg)) return;
   enviados.add(msg);
-  execFile('notify-send', ['-u', 'critical', 'Matrícula USC', msg], () => {}); // fails silently on servers
-  if (TELEGRAM_TOKEN && TELEGRAM_CHAT_ID)
-    fetch(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: TELEGRAM_CHAT_ID, text: `🎓 ${msg}` }),
-    }).then(r => r.ok || log('Telegram error', r.status)).catch(e => log('Telegram error', e.message));
+  pendientes.push(telegram(msg));
 }
+const pendientes = []; // awaited before exit so --once doesn't drop messages
+// Did I write /estado to the bot since the last run? Only my own chat counts.
+async function pidioEstado() {
+  if (!TELEGRAM_TOKEN || !TELEGRAM_CHAT_ID) return false;
+  const r = await tg('getUpdates', { offset: (estado.tgOffset ?? 0) + 1, allowed_updates: ['message'] });
+  const ups = r.ok ? r.result : [];
+  if (ups.length) estado.tgOffset = ups.at(-1).update_id;
+  return ups.some(u => String(u.message?.chat.id) === String(TELEGRAM_CHAT_ID) && /^\/estado/i.test(u.message.text ?? ''));
+}
+const hoy = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
 let gruposVistos = estado.grupos ? new Set(estado.grupos) : null; // `${cod}:${grupo}` seen last time
 let fallos = estado.fallos ?? 0;
-const guardar = () => writeFileSync(ESTADO, JSON.stringify({ enviados: [...enviados], grupos: gruposVistos && [...gruposVistos], fallos }));
+let dia = estado.dia ?? { fecha: hoy(), ok: 0, fallos: 0 }; // today's check counts, for the daily summary
+const guardar = () => writeFileSync(ESTADO, JSON.stringify({
+  ...estado, enviados: [...enviados], grupos: gruposVistos && [...gruposVistos], fallos, dia,
+}));
 const esOferta = r => r.url().includes('/matf32/srcofematricula/fetch');
 const esMaterias = r => r.url().includes('/matf32/srctemmatricula/fetch');
 
@@ -41,7 +58,7 @@ async function abrirMatricula(page) {
   await page.getByRole('textbox', { name: 'Clave' }).press('Enter');
   const menu = page.getByText('Matrícula individual', { exact: true }).first();
   // "Usted ya inició sesión en esta máquina. ¿Desea cerrar la sesión abierta?" -> OK
-  const yaLogueado = page.getByText('Usted ya inició sesión', { exact: false });
+  const yaLogueado = page.getByText(/Usted (ya )?inició sesión/); // "...en esta máquina" or "...desde la máquina [IP]"
   await menu.or(yaLogueado).first().waitFor({ timeout: 30000 }).catch(() => { throw new Error('Login falló (¿clave?)'); });
   if (await yaLogueado.isVisible()) await page.getByText('OK', { exact: true }).click();
   await menu.waitFor({ timeout: 30000 }).catch(() => { throw new Error('Login falló (¿clave?)'); });
@@ -143,7 +160,9 @@ async function ciclo(browser) {
     // shortcut: un-enrolling isn't automated (never tried on the real site); the user is told to drop by hand.
     const retirar = actual.filter(a => !ahora.some(e => e.cod === a.cod));
     if (retirar.length) avisar(`Retira a mano: ${retirar.map(a => `${a.cod} ${a.grupo}`).join(', ')} (el bot no retira materias)`);
+    // Move every subject that needs it (seat freed in the ideal -> change the whole schedule).
     let cambios = ahora.filter(e => materias.find(m => m.cod === e.cod).inscrito !== e.grupo);
+    const hubo = cambios.length > 0;
     if (cambios.length) {
       avisar(`Mejor horario disponible: ${cambios.map(e => `${e.cod} ${e.grupo}`).join(', ')}`);
       // Two passes: a move can be blocked by a clash that the other move removes.
@@ -157,10 +176,18 @@ async function ciclo(browser) {
         cambios = fallidos;
       }
       if (DRY) log('(dry-run: no se inscribió nada)');
+      else if (cambios.length) avisar(`Quedaron sin cambiar: ${cambios.map(e => `${e.cod} ${e.grupo}`).join(', ')}. Revisa el SINU.`);
     }
     const espera = ideal.filter(e => !ahora.some(a => a.cod === e.cod && a.grupo === e.grupo));
     if (espera.length) log(`👀 Esperando cupo en: ${espera.map(e => `${e.cod} ${e.grupo}`).join(', ')}`);
     else avisar(`Tienes el horario ideal: ${ahora.map(e => `${e.cod} ${e.grupo}`).join(', ')}. Sigo vigilando grupos nuevos.`);
+    const tras = hubo && !DRY ? ahora : actual; // after moving, what I (should) have now
+    return [
+      `📋 Matrícula ${base.periodo}`,
+      `Inscrito:\n${fmt(materias, tras)}`,
+      espera.length ? `Esperando cupo:\n${fmt(materias, espera)}` : '✅ Ya tienes el horario ideal',
+      sinGrupos.length ? `Sin horarios: ${sinGrupos.join(', ')}` : '',
+    ].filter(Boolean).join('\n');
   } finally {
     await page.getByText('Salir', { exact: true }).click({ timeout: 3000 }).catch(() => {}); // free the session
     await page.waitForTimeout(1000);
@@ -168,20 +195,50 @@ async function ciclo(browser) {
   }
 }
 
+const esperar = min => new Promise(r => setTimeout(r, min * 60_000));
+
 // Visible browser: the university firewall blocks headless Chrome. On a server run it under xvfb-run.
 const browser = await chromium.launch({ headless: false });
-avisar(`Bot de matrícula activo${DRY ? ' (solo avisos, sin inscribir)' : ''}.`);
 try {
-  while (true) {
-    try { await ciclo(browser); fallos = 0; } catch (e) {
-      log('Error:', e.message);
-      if (++fallos === 3) avisar(`El bot falla seguido: ${e.message}`); // e.g. password changed, site down, IP blocked
-      process.exitCode = 1; // so a failed check shows red in GitHub Actions
+  if (args.has('--inscribir')) { // manual move, e.g. --inscribir ISI41 POW01
+    const [cod, grupo] = argv.slice(argv.indexOf('--inscribir') + 1);
+    const page = await browser.newPage({ viewport: { width: 1900, height: 1400 } });
+    await abrirMatricula(page);
+    const ok = await inscribir(page, cod, grupo);
+    log(ok ? `✅ Inscrito ${cod} ${grupo}` : `⚠️ No se pudo inscribir ${cod} ${grupo}`);
+    await telegram(ok ? `Inscrito ${cod} ${grupo} (manual)` : `No se pudo inscribir ${cod} ${grupo} (manual)`);
+    await page.getByText('Salir', { exact: true }).click({ timeout: 3000 }).catch(() => {});
+    process.exitCode = ok ? 0 : 1;
+  } else {
+    avisar(`Bot de matrícula activo${DRY ? ' (solo avisos, sin inscribir)' : ''}.`);
+    const quiereEstado = await pidioEstado();
+    while (true) {
+      if (dia.fecha !== hoy()) dia = { fecha: hoy(), ok: 0, fallos: 0, ayer: { fecha: dia.fecha, ok: dia.ok, fallos: dia.fallos } };
+      let resumen = null;
+      for (let intento = 1; intento <= 3 && !resumen; intento++) { // SINU often times out: retry
+        try { resumen = await ciclo(browser); } catch (e) {
+          log(`Error (intento ${intento}/3):`, e.message);
+          if (intento < 3) await esperar(1); else {
+            dia.fallos++;
+            if (++fallos === 3) avisar(`El bot falla seguido: ${e.message}`); // e.g. password changed, site down, IP blocked
+            process.exitCode = 1; // so a failed check shows red in GitHub Actions
+          }
+        }
+      }
+      if (resumen) {
+        fallos = 0; dia.ok++;
+        if (estado.resumenFecha !== hoy()) { // first good check of the day -> daily summary
+          const a = dia.ayer;
+          await telegram(`${resumen}${a ? `\nRevisiones del ${a.fecha}: ${a.ok} bien, ${a.fallos} fallidas` : ''}`);
+          estado.resumenFecha = hoy();
+        } else if (quiereEstado) await telegram(resumen);
+      }
+      guardar();
+      if (args.has('--once')) break;
+      await esperar(cfg.intervaloMinutos);
     }
-    guardar();
-    if (args.has('--once')) break;
-    await new Promise(r => setTimeout(r, cfg.intervaloMinutos * 60_000));
   }
 } finally {
+  await Promise.all(pendientes);
   await browser.close();
 }

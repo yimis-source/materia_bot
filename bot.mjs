@@ -101,11 +101,19 @@ async function leerOferta(page, base) {
     if (!t.num_grupo && t.num_nivel > base.nivelMax) continue; // only my level and lower (plus what I already have)
     const grupos = await abrirMateria(page, t.cod_materia);
     await cerrarMateria(page, t.cod_materia);
-    materias.push({
+    const m = {
       cod: t.cod_materia, nombre: t.nom_materia, nivel: t.num_nivel, creditos: t.uni_teorica,
       inscrito: grupos.find(g => g.ind_mat_temporal)?.num_grupo ?? t.num_grupo ?? null,
       grupos: grupos.map(g => ({ grupo: g.num_grupo, hora: g.des_hora, cupo: g.num_cupo })),
-    });
+    };
+    estado.horas ??= {};
+    for (const g of m.grupos) estado.horas[`${m.cod}:${g.grupo}`] = g.hora; // remember hours in case SINU hides a group
+    // SINU sometimes stops listing a group you still hold: keep it (last known hours) so it isn't "dropped".
+    if (m.inscrito && !m.grupos.some(g => g.grupo === m.inscrito)) {
+      m.grupos.push({ grupo: m.inscrito, hora: estado.horas[`${m.cod}:${m.inscrito}`] ?? '', cupo: 0, oculto: true });
+      m.oculto = true;
+    }
+    materias.push(m);
   }
   return materias;
 }
@@ -166,7 +174,7 @@ async function inscribir(page, cod, grupo) {
 
 const fmt = (materias, plan) => plan.map(e => {
   const g = materias.find(m => m.cod === e.cod).grupos.find(g => g.grupo === e.grupo);
-  return `  ${e.cod} ${e.grupo}  ${g.hora.replace(/&nbsp;/g, ' ').replace(/<[^>]+>/g, ' | ')}  (cupo ${g.cupo})`;
+  return `  ${e.cod} ${e.grupo}  ${(g.hora || 'horario oculto en el SINU').replace(/&nbsp;/g, ' ').replace(/<[^>]+>/g, ' | ')}  (cupo ${g.cupo})`;
 }).join('\n');
 
 async function ciclo(browser) {
@@ -182,12 +190,14 @@ async function ciclo(browser) {
     log(`Inscrito:\n${fmt(materias, actual)}\nIdeal:\n${fmt(materias, ideal)}\nPosible ahora:\n${fmt(materias, ahora)}`);
 
     // New groups published (e.g. ISI39 had none) -> tell me, even if they don't fit my rules.
-    const grupos = materias.flatMap(m => m.grupos.map(g => ({ m, g, k: `${m.cod}:${g.grupo}` })));
+    const grupos = materias.flatMap(m => m.grupos.filter(g => !g.oculto).map(g => ({ m, g, k: `${m.cod}:${g.grupo}` })));
     if (gruposVistos) for (const { m, g, k } of grupos) if (!gruposVistos.has(k))
       avisar(`Nuevo grupo publicado: ${m.cod} ${m.nombre} ${g.grupo} · ${g.hora.replace(/&nbsp;/g, ' ').replace(/<[^>]+>/g, ' | ')} · cupo ${g.cupo}`);
     gruposVistos = new Set(grupos.map(x => x.k));
     const sinGrupos = materias.filter(m => !m.grupos.length).map(m => m.cod);
     if (sinGrupos.length) log(`📭 Sin horarios publicados: ${sinGrupos.join(', ')}`);
+    for (const m of materias.filter(m => m.oculto))
+      avisar(`Tu grupo ${m.cod} ${m.inscrito} ya no aparece en la oferta del SINU. Sigues inscrito; revisa que no lo hayan cancelado.`);
 
     // shortcut: un-enrolling isn't automated (never tried on the real site); the user is told to drop by hand.
     const retirar = actual.filter(a => !ahora.some(e => e.cod === a.cod));
@@ -255,6 +265,10 @@ try {
         }
       }
       if (resumen) {
+        if (fallos >= 3) { // recovered: say so, and let the same error alert again next time
+          for (const m of enviados) if (m.startsWith('El bot falla seguido')) enviados.delete(m);
+          pendientes.push(telegram('El bot volvió a funcionar ✅'));
+        }
         fallos = 0; dia.ok++;
         if (estado.resumenFecha !== hoy()) { // first good check of the day -> daily summary
           const a = dia.ayer;

@@ -67,3 +67,8 @@ test('fewer and consecutive days win over spread ones', () => {
   ];
   assert.equal(resumen(resolver(m, cfg)), 'A:A2 B:B1 C:C1'); // Tue+Wed
 });
+
+test('a held group SINU stopped listing (hours unknown) is kept, not dropped', () => {
+  const m = structuredClone(dic30); m[1].grupos = [{ grupo: 'PIP03', hora: '', cupo: 0 }]; // what bot.mjs injects (jan 2)
+  assert.equal(resumen(resolver(m, cfg)), 'ISI38:PIP03 ISI40:CMO02 ISI41:POW03 ISI42:GST01');
+});
